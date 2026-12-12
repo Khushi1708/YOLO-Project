@@ -1,0 +1,6 @@
+{
+  "name": "yolo-vision",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Browser-based YOLO object detection and analytics (ONNX Runtime Web). Static site, no build step."
+}
