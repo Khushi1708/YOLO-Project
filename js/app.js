@@ -16,6 +16,7 @@ const store = new Store();
 applyTheme(store.get().theme);
 
 const engine = new Engine();
+engine.backendPref = () => store.get().backend;
 const activity = new Activity({ isEnabled: () => store.get().recordActivity });
 const ctx = { engine, store, toast, activity };
 
@@ -62,7 +63,7 @@ engine.onStatus((s) => {
   pill.dataset.state = s.state;
   retry.hidden = s.state !== "error";
   if (s.state === "loading") pillText.textContent = `Loading model ${Math.round(s.progress * 100)}%`;
-  else if (s.state === "ready") pillText.textContent = `${engine.model.name} ready`;
+  else if (s.state === "ready") pillText.textContent = `${engine.model.name} ready · ${engine.model.runtime.backendId === "webgpu" ? "WebGPU" : "WASM"}`;
   else if (s.state === "error") pillText.textContent = "Model failed to load";
   else pillText.textContent = "Starting";
 });

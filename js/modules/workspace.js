@@ -8,6 +8,11 @@ import {
 } from "../core/media-export.js";
 import { formatCount, formatFps, formatPercent } from "../core/activity-stats.js";
 import { createImageMode } from "./image-mode.js";
+import { createTrackingPanel } from "./tracking-panel.js";
+import { createAlertsPanel } from "./alerts-panel.js";
+import { createPrivacyPanel } from "./privacy-panel.js";
+import { redactAll, redactDetections } from "../core/redact.js";
+import { buildReportHtml } from "../core/report.js";
 
 const MAX_CANVAS = 1280; // longest canvas side; boxes are still computed on the full-size frame
 const MAX_FRAME_LOG = 10000;
@@ -88,6 +93,7 @@ export const workspace = {
       statFps: $("#stat-fps"),
       dlJson: $("#res-dl-json"),
       dlCsv: $("#res-dl-csv"),
+      dlReport: $("#res-dl-report"),
     };
 
     const st = {
@@ -99,6 +105,11 @@ export const workspace = {
       droppedFile: null,
       sourceName: "Webcam",
       dets: [],
+      tracked: [],
+      redact: [],
+      gotResult: false,
+      series: [], lastSample: -1, t0: 0, startedAtMs: 0, sessionDur: 0,
+      peakCount: 0, peakT: 0, peakThumb: null, thumbs: [], blurUsed: false,
       raf: 0,
       gen: 0,
       lastStart: 0,
@@ -128,6 +139,7 @@ export const workspace = {
     /* ---------- class list ---------- */
     function buildClassList() {
       names = engine.model ? engine.model.spec.names : [];
+      tracking.setNames(names);
       rows.clear();
       if (!names.length) {
         ui.list.replaceChildren(el("p", { class: "cls-empty" }, "Classes appear once the model has loaded."));
@@ -216,6 +228,9 @@ export const workspace = {
       ui.sessionStats.hidden = true;
       ui.dlJson.disabled = true;
       ui.dlCsv.disabled = true;
+      ui.dlReport.disabled = true;
+      st.series = []; st.lastSample = -1; st.sessionDur = 0; st.startedAtMs = Date.now(); st.t0 = performance.now() / 1000;
+      st.peakCount = 0; st.peakT = 0; st.peakThumb = null; st.thumbs = []; st.blurUsed = false;
     }
 
     function updateRunStats(shown, dtMs) {
@@ -230,7 +245,7 @@ export const workspace = {
         st.frameLog.push({
           frame: rs.frames,
           timeSec: st.source === "file" && Number.isFinite(video.currentTime) ? video.currentTime : (rs.fpsMs / 1000),
-          dets: shown.map((d) => ({ cls: d.cls, score: d.score, x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 })),
+          dets: shown.map((d) => ({ id: d.id, cls: d.cls, score: d.score, x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 })),
         });
       }
 
@@ -243,6 +258,7 @@ export const workspace = {
       ui.statFps.textContent = fps != null ? `${formatFps(fps)} FPS` : "–";
       ui.dlJson.disabled = st.frameLog.length === 0;
       ui.dlCsv.disabled = st.frameLog.length === 0;
+      ui.dlReport.disabled = st.frameLog.length === 0;
     }
 
     /* ---------- video recording / export ---------- */
@@ -317,9 +333,46 @@ export const workspace = {
       onMessage: say,
     });
 
+    /* ---------- tracking & counting ---------- */
+    const tracking = createTrackingPanel({
+      aside: root.querySelector(".side"),
+      canvas,
+      isRunning: () => st.running,
+      redraw: () => { if (st.running && st.paused) renderCurrentFrame(); },
+      toast,
+    });
+    const alerts = createAlertsPanel({
+      aside: root.querySelector(".side"),
+      tracking,
+      flash: () => { ui.stage.classList.add("alert-flash"); setTimeout(() => ui.stage.classList.remove("alert-flash"), 900); },
+    });
+    const privacy = createPrivacyPanel({
+      aside: root.querySelector(".side"),
+      redraw: () => { if (st.running && st.paused) renderCurrentFrame(); },
+    });
+    // blur also needs the person class detected, even when the person checkbox is off, and a lower threshold so borderline people are covered
+    const detectIds = () => {
+      const ids = enabledIds();
+      return privacy.needsPeople() && names[0] === "person" && !ids.includes(0) ? [...ids, 0] : ids;
+    };
+    const detectThreshold = (s) => (privacy.enabled() ? Math.min(s.confidence, 0.3) : s.confidence);
+    // seconds into the session: video time for files, elapsed wall-clock time for the webcam
+    const sessionTime = () => (st.source === "file" ? (Number.isFinite(video.currentTime) ? video.currentTime : 0) : performance.now() / 1000 - st.t0);
+    function capture(label) {
+      try {
+        const w = 360, c = document.createElement("canvas");
+        c.width = w; c.height = Math.max(1, Math.round((canvas.height * w) / canvas.width));
+        c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+        return { label, src: c.toDataURL("image/jpeg", 0.72) };
+      } catch { return null; }
+    }
+    // video time when scrubbing a file, wall-clock for the webcam: dwell times are in real seconds either way
+    const clock = () => (st.source === "file" && Number.isFinite(video.currentTime) ? video.currentTime : performance.now() / 1000);
+
     /* ---------- run state ---------- */
     function setRunning(running) {
       st.running = running;
+      tracking.setRunning();
       ui.go.replaceChildren(icon(running ? "stop" : "play", "fill"), running ? "Stop" : "Start");
       ui.go.classList.toggle("danger", running);
       ui.go.classList.toggle("primary", !running);
@@ -357,6 +410,7 @@ export const workspace = {
 
     function finish(message, isErr = false) {
       stopRecording();
+      activity.setUnique?.(tracking.uniqueTotal());
       activity.end();
       st.gen++;
       st.paused = false;
@@ -384,6 +438,7 @@ export const workspace = {
         if (!file) { say("Choose a video file first.", true); return; }
       }
       say("");
+      if (source === "file" && privacy.enabled()) ui.vidExact.checked = true;   // boxes must match each frame, or blur lags behind movement
       ui.go.disabled = true;
       try {
         if (source === "cam") {
@@ -423,6 +478,11 @@ export const workspace = {
 
       st.gen++;
       st.dets = [];
+      st.tracked = [];
+      st.redact = [];
+      st.gotResult = false;
+      tracking.reset();
+      alerts.reset();
       st.lastStart = 0;
       st.lastResultAt = 0;
       st.fpsEma = 0;
@@ -477,10 +537,16 @@ export const workspace = {
     function renderCurrentFrame() {
       if (video.readyState < 2) return;
       g.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (privacy.enabled()) {
+        if (!st.gotResult) redactAll(g);                      // nothing is detected yet: show nothing recognisable
+        else redactDetections(g, st.redact.filter((d) => privacy.covers(d.cls)), st.k);
+      }
       const s = store.get(), sel = selection();
-      drawDetections(g, st.dets.filter((d) => sel.has(d.cls)), {
+      const base = tracking.enabled() ? st.tracked : st.dets;
+      drawDetections(g, base.filter((d) => sel.has(d.cls)), {
         names, scale: st.k, showBoxes: s.showBoxes, showLabels: s.showLabels,
       });
+      tracking.draw(g, st.k);
     }
 
     function applyDetectionResult(r, gen) {
@@ -496,11 +562,27 @@ export const workspace = {
       st.lastResultAt = t;
       ui.ms.textContent = Math.round(r.prepMs + r.inferMs + r.decodeMs) + " ms";
       const sel = selection();
-      const shown = r.dets.filter((d) => sel.has(d.cls));
+      const cs = store.get();
+      st.gotResult = true;
+      st.redact = r.dets.filter((d) => privacy.covers(d.cls));
+      if (privacy.enabled()) st.blurUsed = true;
+      const picked = r.dets.filter((d) => sel.has(d.cls) && d.score >= cs.confidence);
+      const shown = tracking.update(picked, clock(), video.videoWidth, video.videoHeight);
+      st.tracked = shown;
+      const sT = sessionTime();
+      st.sessionDur = sT;
+      if (sT < st.lastSample - 0.5) st.lastSample = sT;
+      if (st.lastSample < 0 || sT - st.lastSample >= 1) { if (st.series.length < 3600) st.series.push([sT, shown.length]); st.lastSample = sT; }
+      const fired = alerts.update(clock(), sT);
       showCounts(shown);
       activity.record(shown, names, dt);
       updateRunStats(shown, dt);
       renderCurrentFrame();
+      for (const a of fired) if (st.thumbs.length < 6) { const t = capture(a.message); if (t) st.thumbs.push(t); }
+      if (shown.length > st.peakCount) {
+        st.peakCount = shown.length; st.peakT = sT;
+        st.peakThumb = capture(`Busiest moment: ${shown.length} ${shown.length === 1 ? "object" : "objects"} at ${Math.floor(sT / 60)}:${String(Math.floor(sT % 60)).padStart(2, "0")}`);
+      }
     }
 
     function tick(now) {
@@ -527,7 +609,7 @@ export const workspace = {
       if (!ids.length) return;
       st.lastStart = now;
       const gen = st.gen;
-      engine.detect(video, { threshold: s.confidence, iou: s.iou, classIds: ids })
+      engine.detect(video, { threshold: detectThreshold(s), iou: s.iou, classIds: detectIds() })
         .then((r) => applyDetectionResult(r, gen))
         .catch((err) => {
           if (gen !== st.gen) return;
@@ -576,7 +658,7 @@ export const workspace = {
       const ids = enabledIds();
       if (!ids.length) return;
       try {
-        const r = await engine.detect(video, { threshold: s.confidence, iou: s.iou, classIds: ids });
+        const r = await engine.detect(video, { threshold: detectThreshold(s), iou: s.iou, classIds: detectIds() });
         applyDetectionResult(r, gen);
       } catch (err) {
         if (gen === st.gen) finish(`Detection stopped: ${err.message}`, true);
@@ -609,6 +691,9 @@ export const workspace = {
     function applySourceUI(mode) {
       st.source = mode;
       const isImg = mode === "img";
+      tracking.setVisible(!isImg);
+      alerts.setVisible(!isImg);
+      privacy.setVisible(!isImg);
       ui.liveStageWrap.hidden = isImg;
       imageMode.setActive(isImg);
       if (isImg) {
@@ -785,12 +870,36 @@ export const workspace = {
           model: engine.model ? engine.model.name : null,
           confidenceThreshold: store.get().confidence,
           iouThreshold: store.get().iou,
+          tracking: tracking.summary(),
+          ...(alerts.entries().length ? { alerts: alerts.entries() } : {}),
         },
         st.frameLog,
         names
       );
       downloadBlob(new Blob([json], { type: "application/json" }), `${safeFileStem(st.sourceName, "detections")}-results.json`);
       toast("Detection results exported (JSON).");
+    });
+
+    ui.dlReport.addEventListener("click", () => {
+      if (!st.frameLog.length) return;
+      const html = buildReportHtml({
+        title: "Session report",
+        source: st.sourceName,
+        mode: st.source === "cam" ? "Webcam" : "Video file",
+        startedAt: st.startedAtMs,
+        durationSec: st.sessionDur,
+        frames: st.runStats.frames,
+        model: engine.model ? engine.model.name : "",
+        confidence: store.get().confidence,
+        blurred: st.blurUsed,
+        tracking: tracking.summary(),
+        series: st.series,
+        peak: { count: st.peakCount, t: st.peakT },
+        alerts: alerts.entries(),
+        thumbs: [...(st.peakThumb ? [st.peakThumb] : []), ...st.thumbs],
+      });
+      downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `${safeFileStem(st.sourceName, "session")}-report.html`);
+      toast("Report saved. Open it in your browser; use Print to save it as a PDF.");
     });
 
     ui.dlCsv.addEventListener("click", () => {
@@ -840,6 +949,8 @@ export const workspace = {
       navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
     }
 
+    tracking.setNames(engine.model ? engine.model.spec.names : []);
+    tracking._init();
     const initMode = initialModeFromHash();
     const initRadio = root.querySelector(`input[name="source"][value="${initMode}"]`);
     if (initRadio) initRadio.checked = true;
@@ -855,6 +966,9 @@ export const workspace = {
       unsubEngine();
       imageMode.destroy();
       finish();
+      tracking.destroy();
+      alerts.destroy();
+      privacy.destroy();
     };
   },
 };
@@ -937,6 +1051,7 @@ function buildLayout() {
           <div class="stat-item"><span class="stat-lbl">Avg speed</span><strong id="stat-fps">–</strong></div>
         </div>
         <div class="stats-actions">
+          <button type="button" class="btn small" id="res-dl-report" disabled><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Report</button>
           <button type="button" class="btn small" id="res-dl-csv" disabled><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>CSV</button>
           <button type="button" class="btn small" id="res-dl-json" disabled><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>JSON</button>
         </div>

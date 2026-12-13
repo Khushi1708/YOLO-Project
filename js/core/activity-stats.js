@@ -16,11 +16,12 @@ export const sessionDurationMs = (s) => Math.max(0, s.endedAt - s.startedAt);
 
 /** Totals across sessions plus the currently active ones (see Activity.active()). */
 export function summarize(sessions, active = [], now = Date.now()) {
-  let detections = 0, confSum = 0, frames = 0, fpsN = 0, fpsMs = 0, last7 = 0;
+  let detections = 0, confSum = 0, frames = 0, fpsN = 0, fpsMs = 0, last7 = 0, unique = 0;
   const classes = new Map();
   const weekAgo = now - 7 * 864e5;
   for (const s of sessions) {
     detections += s.detections;
+    unique += s.unique || 0;
     confSum += s.confSum;
     frames += s.frames;
     fpsN += s.fpsN;
@@ -33,6 +34,7 @@ export function summarize(sessions, active = [], now = Date.now()) {
     sessions: sessions.length,
     sessionsLast7Days: last7,
     detections,
+    uniqueObjects: unique,
     frames,
     avgConfidence: detections > 0 ? confSum / detections : null,
     avgFps: fpsMs > 0 ? (fpsN / fpsMs) * 1000 : null,

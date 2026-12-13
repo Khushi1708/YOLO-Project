@@ -46,7 +46,7 @@ const csvCell = (v) => {
  * @param {string[]} names
  */
 export function detectionsToCsv(frames, names) {
-  const lines = ["frame,time_sec,class,confidence,x1,y1,x2,y2"];
+  const lines = ["frame,time_sec,class,confidence,x1,y1,x2,y2,track_id"];
   for (const f of frames) {
     for (const d of f.dets) {
       const label = (names && names[d.cls]) ?? `class ${d.cls}`;
@@ -59,6 +59,7 @@ export function detectionsToCsv(frames, names) {
         Math.round(d.y1),
         Math.round(d.x2),
         Math.round(d.y2),
+        d.id != null ? d.id : "",
       ].join(","));
     }
   }
@@ -90,6 +91,7 @@ export function detectionsToJson(meta, frames, names) {
       frame: f.frame,
       timeSec: Number(Number(f.timeSec || 0).toFixed(3)),
       detections: f.dets.map((d) => ({
+        ...(d.id != null ? { trackId: d.id } : {}),
         class: (names && names[d.cls]) ?? `class ${d.cls}`,
         classId: d.cls,
         confidence: Number(Number(d.score).toFixed(4)),

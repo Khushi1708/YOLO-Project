@@ -85,7 +85,7 @@ export const dashboard = {
       k.active.val.closest(".kpi").dataset.live = sum.activeCount ? "true" : "false";
 
       k.detections.val.textContent = formatCount(sum.detections);
-      k.detections.note.textContent = sum.frames ? `Across ${formatCount(sum.frames)} frames` : "No frames processed yet";
+      k.detections.note.textContent = sum.frames ? `Across ${formatCount(sum.frames)} frames` + (sum.uniqueObjects ? ` · ${formatCount(sum.uniqueObjects)} unique objects tracked` : "") : "No frames processed yet";
 
       k.confidence.val.textContent = formatPercent(sum.avgConfidence);
       k.confidence.note.textContent = sum.detections ? "Mean score of every detection" : "Appears after the first detection";
@@ -266,6 +266,6 @@ function buildLayout() {
     </div>
 
     <div id="dash-notes"></div>
-    <p class="dash-foot">Detections are counted on every processed frame, so an object that stays in view is counted repeatedly. Figures are saved only in this browser and contain counts and timings, never frames or files.</p>`;
+    <p class="dash-foot">Detections are counted on every processed frame, so an object that stays in view is counted repeatedly; sessions run with tracking on also report unique objects. Figures are saved only in this browser and contain counts and timings, never frames or files.</p>`;
   return wrap;
 }

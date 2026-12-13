@@ -51,6 +51,7 @@ export function sanitizeSession(r) {
     id: r.id.slice(0, 40), mode: r.mode, source: typeof r.source === "string" ? r.source.slice(0, 120) : "",
     startedAt, endedAt, frames, detections, fpsN, fpsMs, peak, classes,
     confSum: Math.min(r.confSum, detections),   // a score is at most 1
+    unique: int(r.unique) ?? 0,                 // objects counted once each (only when tracking was on)
   };
 }
 
@@ -102,7 +103,7 @@ export class Activity {
     this.end();
     if (!this.isEnabled()) return false;
     const t = this.now();
-    this.cur = { id: this.newId(), mode: MODES.has(mode) ? mode : "webcam", source: String(source || "").slice(0, 120), startedAt: t, frames: 0, detections: 0, confSum: 0, classes: {}, peak: 0, fpsN: 0, fpsMs: 0 };
+    this.cur = { id: this.newId(), mode: MODES.has(mode) ? mode : "webcam", source: String(source || "").slice(0, 120), startedAt: t, frames: 0, detections: 0, confSum: 0, classes: {}, peak: 0, fpsN: 0, fpsMs: 0, unique: 0 };
     this._beat(true);
     this._timer = setInterval(() => this._beat(true), BEAT_MS);
     this._emit();
@@ -129,6 +130,9 @@ export class Activity {
     }
     this._beat(false);
   }
+
+  /** Number of unique tracked objects so far in this session (0 when tracking is off). */
+  setUnique(n) { if (this.cur) this.cur.unique = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; }
 
   _beat(force) {
     const c = this.cur;

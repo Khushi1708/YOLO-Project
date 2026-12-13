@@ -1,6 +1,7 @@
 import { parseOnnx } from "./onnx-meta.js";
 import { validateYoloDetect } from "./model-validator.js";
 import { letterbox } from "./core.js";
+import { planBackends, normalizeBackend, BACKEND_LABEL } from "./backend.js";
 
 export class ModelError extends Error {}
 
@@ -20,6 +21,9 @@ export class Engine {
     this._buf = null;            // recycled input buffer
     this._canvas = null;
     this._ctx = null;
+    this._source = null;         // what was last loaded, so reload() can switch backend without asking again
+    this._modelBuf = null;       // pristine copy of the model bytes (the worker gets its own copy), used by benchmark()
+    this.backendPref = () => "auto"; // set by the app: returns "auto" | "webgpu" | "wasm"
   }
 
   get ready() { return this.status.state === "ready"; }
@@ -31,6 +35,7 @@ export class Engine {
   /** @param {string|File} source  URL of an .onnx file, or a File chosen by the user. */
   async load(source) {
     this.unload();
+    this._source = source;
     const t0 = performance.now();
     const name = typeof source === "string" ? source.split("/").pop() : source.name;
     try {
@@ -45,7 +50,8 @@ export class Engine {
       if (!check.ok) throw new ModelError(check.errors.join(" "));
 
       this._set({ state: "loading", progress: 0.95, message: "Starting inference engine" });
-      const runtime = await this._startWorker(buffer, check.spec);
+      this._modelBuf = buffer;
+      const runtime = await this._startBestWorker(buffer, check.spec);
 
       this._canvas = document.createElement("canvas");
       this._canvas.width = check.spec.inW; this._canvas.height = check.spec.inH;
@@ -89,22 +95,80 @@ export class Engine {
     return out.buffer;
   }
 
-  _startWorker(buffer, spec) {
+  /** Re-loads the last model, e.g. after the backend preference changed. */
+  reload() {
+    if (!this._source) return Promise.reject(new Error("No model has been loaded yet."));
+    return this.load(this._source);
+  }
+
+  /** The backend preference in effect: ?backend=wasm|webgpu in the address wins over the saved setting. */
+  _pref() {
+    const q = new URLSearchParams(location.search).get("backend");
+    return normalizeBackend(q || this.backendPref());
+  }
+
+  /** Tries the backends in order (WebGPU, then WebAssembly) and keeps the first one that loads and passes its warm-up check. */
+  async _startBestWorker(buffer, spec) {
+    const hasWebGPU = typeof navigator !== "undefined" && !!navigator.gpu;
+    const order = planBackends(this._pref(), hasWebGPU);
+    let fallbackReason = "";
+    for (let i = 0; i < order.length; i++) {
+      const last = i === order.length - 1;
+      try {
+        this._set({ state: "loading", progress: 0.95, message: `Starting inference engine (${BACKEND_LABEL[order[i]]})` });
+        const runtime = await this._startWorker(last ? buffer : buffer.slice(0), spec, order[i]);
+        runtime.fallbackReason = fallbackReason;
+        return runtime;
+      } catch (err) {
+        if (last) throw err;
+        fallbackReason = `WebGPU could not be used (${String((err && err.message) || err)}). Using WebAssembly instead.`;
+        console.warn(fallbackReason);
+      }
+    }
+    throw new Error("No inference backend is available.");
+  }
+
+  _startWorker(buffer, spec, backend) {
     return new Promise((resolve, reject) => {
       const w = new Worker(new URL("./worker.js", import.meta.url));
+      const fail = (err) => { w.terminate(); if (this._worker === w) this._worker = null; reject(err); };
       this._worker = w;
-      w.onerror = (e) => reject(new Error(e.message || "The inference worker failed to start."));
+      w.onerror = (e) => fail(new Error(e.message || "The inference worker failed to start."));
       w.onmessage = (e) => {
         const m = e.data;
         if (m.type === "ready") {
           w.onmessage = (ev) => this._onMessage(ev.data);
           w.onerror = (ev) => this._fail(new Error(ev.message || "Inference worker crashed."));
-          resolve({ backend: "WebAssembly (SIMD)", threads: m.threads, isolated: m.isolated, warmupMs: m.warmupMs });
-        } else if (m.type === "error") reject(new Error(m.message));
+          resolve({ backend: BACKEND_LABEL[m.backend], backendId: m.backend, threads: m.threads, isolated: m.isolated, warmupMs: m.warmupMs });
+        } else if (m.type === "error") fail(new Error(m.message));
       };
       w.postMessage(
-        { type: "init", buffer, spec, threads: requestedThreads(), wasmBase: new URL("../../vendor/ort/", import.meta.url).href },
+        { type: "init", backend, buffer, spec, threads: requestedThreads(), wasmBase: new URL("../../vendor/ort/", import.meta.url).href },
         [buffer]
+      );
+    });
+  }
+
+  /**
+   * Times the loaded model on one backend in a short-lived worker, so the live session is not disturbed.
+   * Resolves to { ok: true, backend, runs, meanMs, medianMs, p95Ms, minMs, maxMs, warmupMs } or { ok: false, backend, error }.
+   */
+  benchmark(backend, runs = 30) {
+    if (!this.model || !this._modelBuf) return Promise.resolve({ ok: false, backend, error: "Model is not loaded." });
+    const spec = this.model.spec;
+    return new Promise((resolve) => {
+      const w = new Worker(new URL("./worker.js", import.meta.url));
+      let warmupMs = 0;
+      const done = (r) => { w.terminate(); resolve({ backend, ...r }); };
+      w.onerror = (e) => done({ ok: false, error: e.message || "The benchmark worker failed to start." });
+      w.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === "ready") { warmupMs = m.warmupMs; w.postMessage({ type: "bench", id: 1, runs, warmup: 3 }); }
+        else if (m.type === "bench") done({ ok: true, runs: m.runs, meanMs: m.meanMs, medianMs: m.medianMs, p95Ms: m.p95Ms, minMs: m.minMs, maxMs: m.maxMs, warmupMs });
+        else if (m.type === "error") done({ ok: false, error: m.message });
+      };
+      w.postMessage(
+        { type: "init", backend, buffer: this._modelBuf.slice(0), spec, threads: requestedThreads(), wasmBase: new URL("../../vendor/ort/", import.meta.url).href },
       );
     });
   }

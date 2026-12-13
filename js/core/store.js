@@ -1,3 +1,5 @@
+import { normalizeBackend } from "../inference/backend.js";
+
 const KEY = "yolovision.settings.v1";
 
 export const DEFAULTS = Object.freeze({
@@ -9,6 +11,7 @@ export const DEFAULTS = Object.freeze({
   theme: "dark",        // dark | light | system
   classes: [0],         // selected class indices (person)
   cameraId: "",         // preferred videoinput deviceId ("" = browser default)
+  backend: "auto",      // inference backend: auto (WebGPU if usable, else WebAssembly) | webgpu | wasm
   recordActivity: true, // keep per-session summaries (counts only, never frames) for the dashboard
 });
 
@@ -25,6 +28,7 @@ function sanitize(p) {
     showLabels: typeof p.showLabels === "boolean" ? p.showLabels : d.showLabels,
     theme: ["dark", "light", "system"].includes(p.theme) ? p.theme : d.theme,
     cameraId: typeof p.cameraId === "string" ? p.cameraId.slice(0, 128) : d.cameraId,
+    backend: normalizeBackend(p.backend),
     recordActivity: typeof p.recordActivity === "boolean" ? p.recordActivity : d.recordActivity,
     classes: Array.isArray(p.classes) ? [...new Set(p.classes.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b) : [...d.classes],
   };

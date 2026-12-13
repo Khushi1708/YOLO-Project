@@ -8,7 +8,7 @@ export const settings = {
   title: "Settings",
   icon: "sliders",
 
-  mount(root, { store, activity, toast }) {
+  mount(root, { store, activity, toast, engine }) {
     const s0 = store.get();
     const host = el("div", { class: "stack" });
     root.append(host);
@@ -39,6 +39,17 @@ export const settings = {
     const theme = el("select", { id: "set-theme" },
       ...[["dark", "Dark"], ["light", "Light"], ["system", "Match my device"]].map(([v, t]) => el("option", { value: v, selected: v === s0.theme }, t)));
     theme.addEventListener("change", () => { store.set({ theme: theme.value }); applyTheme(theme.value); });
+
+    const backendSel = el("select", { id: "set-backend" },
+      ...[["auto", "Automatic (WebGPU if available)"], ["webgpu", "WebGPU (fall back to WebAssembly)"], ["wasm", "WebAssembly only"]]
+        .map(([v, t]) => el("option", { value: v, selected: v === s0.backend }, t)));
+    backendSel.addEventListener("change", async () => {
+      store.set({ backend: backendSel.value });
+      if (!engine || !engine.model) return;
+      toast("Reloading the model with the new backend…");
+      try { await engine.reload(); toast(`Now running on ${engine.model.runtime.backend}.`); }
+      catch { toast(engine.status.message || "The model could not be reloaded.", "error", 8000); }
+    });
 
     const camera = el("select", { id: "set-camera" }, el("option", { value: "" }, "Default camera"));
     camera.addEventListener("change", () => store.set({ cameraId: camera.value }));
@@ -112,6 +123,7 @@ export const settings = {
       interval.value = String(s.intervalMs);
       theme.value = s.theme;
       camera.value = s.cameraId;
+      backendSel.value = s.backend;
     }
     const unsub = store.subscribe(sync);
     return () => { disarm(); unsub(); };

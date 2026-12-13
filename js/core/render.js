@@ -21,7 +21,7 @@ export function drawDetections(ctx, dets, { names, scale = 1, showBoxes = true, 
       ctx.strokeRect(x, y, w, h);
     }
     if (showLabels) {
-      const text = `${names[d.cls] ?? "class " + d.cls} ${Math.round(d.score * 100)}%`;
+      const text = `${d.id != null ? "#" + d.id + " " : ""}${names[d.cls] ?? "class " + d.cls} ${Math.round(d.score * 100)}%`;
       const padX = Math.round(fs * 0.45), th = Math.round(fs * 1.55);
       const tw = Math.ceil(ctx.measureText(text).width) + padX * 2;
       const ty = y - th >= 0 ? y - th : y;          // above the box, or inside it when it touches the top edge
