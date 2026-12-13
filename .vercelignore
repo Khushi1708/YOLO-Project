@@ -1,0 +1,8 @@
+archive/
+tests/
+scripts/
+demo/
+yolov8n.pt
+export_model.py
+requirements.txt
+serve.py

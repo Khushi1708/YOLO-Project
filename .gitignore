@@ -1,0 +1,8 @@
+node_modules/
+__pycache__/
+*.pyc
+.vercel/
+.DS_Store
+test-results/
+demo/*.webm
+demo/*.mp4
